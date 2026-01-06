@@ -362,7 +362,13 @@ func (c *client) generateAPISignature(method, path, timestamp string) string {
 func (c *client) doAPIRequest(ctx context.Context, method, path string, body interface{}) ([]byte, error) {
 	url := c.config.ServerHost + path
 	timestamp := strconv.FormatInt(time.Now().UnixMilli(), 10)
-	signature := c.generateAPISignature(method, path, timestamp)
+
+	// 签名时只使用路径部分，不包含查询参数
+	signPath := path
+	if idx := strings.Index(path, "?"); idx != -1 {
+		signPath = path[:idx]
+	}
+	signature := c.generateAPISignature(method, signPath, timestamp)
 
 	var reqBody []byte
 	var err error
