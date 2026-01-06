@@ -147,28 +147,25 @@ func (c *client) Connect(ctx context.Context) error {
 		SetClientID(c.config.ClientID).
 		SetUsername(username).
 		SetPassword(password).
-		SetAutoReconnect(true).
-		SetConnectRetry(true).
-		SetConnectRetryInterval(5 * time.Second).
+		SetAutoReconnect(true). // 连接成功后，断开会自动重连
+		SetConnectRetry(false). // 首次连接不自动重试，让错误快速返回
 		SetMaxReconnectInterval(time.Minute).
 		SetCleanSession(true).
 		SetKeepAlive(60 * time.Second)
 
 	c.mqttClient = mqtt.NewClient(opts)
 
-	// 连接
-	var lastErr error
-	for i := 0; i < c.config.ConnectRetry; i++ {
-		token := c.mqttClient.Connect()
-		if token.WaitTimeout(10*time.Second) && token.Error() == nil {
-			c.connected = true
-			return nil
-		}
-		lastErr = token.Error()
-		time.Sleep(time.Second * time.Duration(i+1))
+	// 首次连接，不重试，快速获取错误
+	token := c.mqttClient.Connect()
+	if !token.WaitTimeout(10 * time.Second) {
+		return fmt.Errorf("MQTT 连接超时")
+	}
+	if token.Error() != nil {
+		return fmt.Errorf("MQTT 连接失败: %v", token.Error())
 	}
 
-	return fmt.Errorf("MQTT 连接失败: %v", lastErr)
+	c.connected = true
+	return nil
 }
 
 // Disconnect 断开连接
