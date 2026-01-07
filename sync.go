@@ -125,6 +125,9 @@ type SyncClient interface {
 
 	// 刷新缓存
 	RefreshCache(ctx context.Context) (*RefreshCacheResponse, error)
+
+	// 发布通知（通过平台 API 发布 MQTT 通知，无需本地 MQTT 连接）
+	PublishNotification(ctx context.Context, notifyType string, event interface{}) error
 }
 
 // syncClient 同步客户端实现
@@ -363,4 +366,17 @@ func (c *syncClient) RefreshCache(ctx context.Context) (*RefreshCacheResponse, e
 	}
 
 	return &result, nil
+}
+
+// PublishNotification 发布通知（通过平台 API 发布 MQTT 通知）
+// notifyType: mapping, product, device, sync
+func (c *syncClient) PublishNotification(ctx context.Context, notifyType string, event interface{}) error {
+	body := map[string]interface{}{
+		"source":      c.config.Source,
+		"notify_type": notifyType,
+		"payload":     event,
+	}
+
+	_, err := c.doAPIRequest(ctx, "POST", "/api/v1/sdk/notify/publish", body)
+	return err
 }

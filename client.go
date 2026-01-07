@@ -41,6 +41,18 @@ type Client interface {
 	GetDeviceMapping(ctx context.Context, deviceIDs []string) (map[string]string, error)
 	// 获取全量设备映射
 	GetAllDeviceMapping(ctx context.Context) (map[string]string, error)
+
+	// 设置事件处理器，用于接收平台推送的通知
+	SetEventHandler(handler EventHandler)
+	// 订阅平台通知（如果 AutoSubscribeNotify=true，Connect 时会自动调用）
+	SubscribeNotifications(ctx context.Context) error
+	// 发布通知（供同步服务使用）
+	PublishNotification(ctx context.Context, notifyType string, event interface{}) error
+
+	// 获取缓存的设备映射（本地缓存，需要先调用 RefreshDeviceMapping）
+	GetCachedDeviceMapping() map[string]string
+	// 刷新设备映射缓存
+	RefreshDeviceMapping(ctx context.Context) error
 }
 
 // Config SDK 配置
@@ -58,7 +70,69 @@ type Config struct {
 	ClientID       string        `json:"client_id"`       // MQTT ClientID，默认自动生成
 	ConnectRetry   int           `json:"connect_retry"`   // 连接重试次数，默认 3
 	RequestTimeout time.Duration `json:"request_timeout"` // HTTP 请求超时，默认 30s
+	// 通知订阅配置
+	AutoSubscribeNotify bool `json:"auto_subscribe_notify"` // 是否自动订阅平台通知，默认 false
+	AutoRefreshMapping  bool `json:"auto_refresh_mapping"`  // 收到通知后是否自动刷新设备映射，默认 false
 }
+
+// EventHandler SDK 事件处理接口
+// 实现此接口以接收平台推送的通知事件
+type EventHandler interface {
+	// OnMappingChanged 设备映射变更通知
+	OnMappingChanged(ctx context.Context, event *MappingChangedEvent)
+	// OnProductChanged 产品变更通知
+	OnProductChanged(ctx context.Context, event *ProductChangedEvent)
+	// OnDeviceChanged 设备变更通知
+	OnDeviceChanged(ctx context.Context, event *DeviceChangedEvent)
+	// OnSyncCompleted 同步完成通知
+	OnSyncCompleted(ctx context.Context, event *SyncCompletedEvent)
+}
+
+// MappingChangedEvent 设备映射变更事件
+type MappingChangedEvent struct {
+	Source    string   `json:"source"`
+	Timestamp int64    `json:"timestamp"`
+	Added     []string `json:"added,omitempty"`   // 新增的设备ID
+	Updated   []string `json:"updated,omitempty"` // 更新的设备ID
+	Deleted   []string `json:"deleted,omitempty"` // 删除的设备ID
+}
+
+// ProductChangedEvent 产品变更事件
+type ProductChangedEvent struct {
+	Source    string `json:"source"`
+	Timestamp int64  `json:"timestamp"`
+	ProductID string `json:"product_id"`
+	Action    string `json:"action"` // created, updated, deleted
+}
+
+// DeviceChangedEvent 设备变更事件
+type DeviceChangedEvent struct {
+	Source    string `json:"source"`
+	Timestamp int64  `json:"timestamp"`
+	DeviceID  string `json:"device_id"`
+	ProductID string `json:"product_id"`
+	Action    string `json:"action"` // created, updated, deleted
+}
+
+// SyncCompletedEvent 同步完成事件
+type SyncCompletedEvent struct {
+	Source       string `json:"source"`
+	Timestamp    int64  `json:"timestamp"`
+	ProductCount int    `json:"product_count"`
+	DeviceCount  int    `json:"device_count"`
+	DeptCount    int    `json:"dept_count"`
+	ModelCount   int    `json:"model_count"`
+	Message      string `json:"message,omitempty"`
+}
+
+// DefaultEventHandler 默认事件处理器（空实现）
+// 可以嵌入此结构体，只覆盖需要的方法
+type DefaultEventHandler struct{}
+
+func (h *DefaultEventHandler) OnMappingChanged(ctx context.Context, event *MappingChangedEvent) {}
+func (h *DefaultEventHandler) OnProductChanged(ctx context.Context, event *ProductChangedEvent) {}
+func (h *DefaultEventHandler) OnDeviceChanged(ctx context.Context, event *DeviceChangedEvent)   {}
+func (h *DefaultEventHandler) OnSyncCompleted(ctx context.Context, event *SyncCompletedEvent)   {}
 
 // DeviceDataItem 设备数据项
 type DeviceDataItem struct {
@@ -104,11 +178,15 @@ type ProductSyncResponse struct {
 
 // client SDK 客户端实现
 type client struct {
-	config     *Config
-	mqttClient mqtt.Client
-	httpClient *http.Client
-	mu         sync.RWMutex
-	connected  bool
+	config       *Config
+	mqttClient   mqtt.Client
+	httpClient   *http.Client
+	mu           sync.RWMutex
+	connected    bool
+	eventHandler EventHandler
+	// 设备映射缓存
+	deviceMapping map[string]string // deviceID -> productID
+	mappingMu     sync.RWMutex
 }
 
 // NewClient 创建 SDK 客户端
@@ -128,6 +206,7 @@ func NewClient(config *Config) Client {
 		httpClient: &http.Client{
 			Timeout: config.RequestTimeout,
 		},
+		deviceMapping: make(map[string]string),
 	}
 }
 
@@ -166,6 +245,15 @@ func (c *client) Connect(ctx context.Context) error {
 	}
 
 	c.connected = true
+
+	// 自动订阅通知
+	if c.config.AutoSubscribeNotify {
+		if err := c.subscribeNotifications(ctx); err != nil {
+			// 订阅失败不影响连接，只打印警告
+			fmt.Printf("警告: 订阅平台通知失败: %v\n", err)
+		}
+	}
+
 	return nil
 }
 
@@ -438,4 +526,190 @@ func (c *client) hmacSha256(data, key string) string {
 	h := hmac.New(sha256.New, []byte(key))
 	h.Write([]byte(data))
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// SetEventHandler 设置事件处理器
+func (c *client) SetEventHandler(handler EventHandler) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.eventHandler = handler
+}
+
+// SubscribeNotifications 订阅平台通知（公开方法）
+func (c *client) SubscribeNotifications(ctx context.Context) error {
+	return c.subscribeNotifications(ctx)
+}
+
+// subscribeNotifications 订阅平台通知（内部实现）
+func (c *client) subscribeNotifications(ctx context.Context) error {
+	if c.config.Source == "" {
+		return fmt.Errorf("未配置 Source，无法订阅通知")
+	}
+
+	if !c.IsConnected() {
+		return fmt.Errorf("MQTT 未连接")
+	}
+
+	// 订阅通知主题
+	// /sys/notify/{source}/mapping - 设备映射变更
+	// /sys/notify/{source}/product - 产品变更
+	// /sys/notify/{source}/device  - 设备变更
+	// /sys/notify/{source}/sync    - 同步完成
+	topics := map[string]byte{
+		fmt.Sprintf("/sys/notify/%s/mapping", c.config.Source): 1,
+		fmt.Sprintf("/sys/notify/%s/product", c.config.Source): 1,
+		fmt.Sprintf("/sys/notify/%s/device", c.config.Source):  1,
+		fmt.Sprintf("/sys/notify/%s/sync", c.config.Source):    1,
+	}
+
+	token := c.mqttClient.SubscribeMultiple(topics, c.handleNotification)
+	if !token.WaitTimeout(10 * time.Second) {
+		return fmt.Errorf("订阅通知超时")
+	}
+	if token.Error() != nil {
+		return fmt.Errorf("订阅通知失败: %v", token.Error())
+	}
+
+	return nil
+}
+
+// handleNotification 处理通知消息
+func (c *client) handleNotification(client mqtt.Client, msg mqtt.Message) {
+	topic := msg.Topic()
+	payload := msg.Payload()
+
+	ctx := context.Background()
+
+	// 解析主题类型: /sys/notify/{source}/{type}
+	parts := strings.Split(topic, "/")
+	if len(parts) < 5 {
+		return
+	}
+	notifyType := parts[4] // mapping, product, device, sync
+
+	switch notifyType {
+	case "mapping":
+		var event MappingChangedEvent
+		if err := json.Unmarshal(payload, &event); err != nil {
+			fmt.Printf("解析 mapping 事件失败: %v\n", err)
+			return
+		}
+		// 自动刷新映射
+		if c.config.AutoRefreshMapping {
+			go func() {
+				if err := c.RefreshDeviceMapping(ctx); err != nil {
+					fmt.Printf("自动刷新设备映射失败: %v\n", err)
+				}
+			}()
+		}
+		// 触发回调
+		c.mu.RLock()
+		handler := c.eventHandler
+		c.mu.RUnlock()
+		if handler != nil {
+			go handler.OnMappingChanged(ctx, &event)
+		}
+
+	case "product":
+		var event ProductChangedEvent
+		if err := json.Unmarshal(payload, &event); err != nil {
+			fmt.Printf("解析 product 事件失败: %v\n", err)
+			return
+		}
+		c.mu.RLock()
+		handler := c.eventHandler
+		c.mu.RUnlock()
+		if handler != nil {
+			go handler.OnProductChanged(ctx, &event)
+		}
+
+	case "device":
+		var event DeviceChangedEvent
+		if err := json.Unmarshal(payload, &event); err != nil {
+			fmt.Printf("解析 device 事件失败: %v\n", err)
+			return
+		}
+		c.mu.RLock()
+		handler := c.eventHandler
+		c.mu.RUnlock()
+		if handler != nil {
+			go handler.OnDeviceChanged(ctx, &event)
+		}
+
+	case "sync":
+		var event SyncCompletedEvent
+		if err := json.Unmarshal(payload, &event); err != nil {
+			fmt.Printf("解析 sync 事件失败: %v\n", err)
+			return
+		}
+		// 全量同步完成，自动刷新映射
+		if c.config.AutoRefreshMapping {
+			go func() {
+				if err := c.RefreshDeviceMapping(ctx); err != nil {
+					fmt.Printf("自动刷新设备映射失败: %v\n", err)
+				}
+			}()
+		}
+		c.mu.RLock()
+		handler := c.eventHandler
+		c.mu.RUnlock()
+		if handler != nil {
+			go handler.OnSyncCompleted(ctx, &event)
+		}
+	}
+}
+
+// PublishNotification 发布通知（供同步服务使用）
+func (c *client) PublishNotification(ctx context.Context, notifyType string, event interface{}) error {
+	if !c.IsConnected() {
+		return fmt.Errorf("MQTT 未连接")
+	}
+
+	if c.config.Source == "" {
+		return fmt.Errorf("未配置 Source")
+	}
+
+	topic := fmt.Sprintf("/sys/notify/%s/%s", c.config.Source, notifyType)
+
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return fmt.Errorf("序列化事件失败: %v", err)
+	}
+
+	token := c.mqttClient.Publish(topic, 1, false, payload)
+	if !token.WaitTimeout(5 * time.Second) {
+		return fmt.Errorf("发布通知超时: %s", topic)
+	}
+	if token.Error() != nil {
+		return fmt.Errorf("发布通知失败: %v", token.Error())
+	}
+
+	return nil
+}
+
+// GetCachedDeviceMapping 获取缓存的设备映射
+func (c *client) GetCachedDeviceMapping() map[string]string {
+	c.mappingMu.RLock()
+	defer c.mappingMu.RUnlock()
+
+	// 返回副本，避免外部修改
+	result := make(map[string]string, len(c.deviceMapping))
+	for k, v := range c.deviceMapping {
+		result[k] = v
+	}
+	return result
+}
+
+// RefreshDeviceMapping 刷新设备映射缓存
+func (c *client) RefreshDeviceMapping(ctx context.Context) error {
+	mapping, err := c.GetAllDeviceMapping(ctx)
+	if err != nil {
+		return err
+	}
+
+	c.mappingMu.Lock()
+	c.deviceMapping = mapping
+	c.mappingMu.Unlock()
+
+	return nil
 }
