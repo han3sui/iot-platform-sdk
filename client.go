@@ -546,10 +546,6 @@ func (c *client) subscribeNotifications(ctx context.Context) error {
 		return fmt.Errorf("未配置 Source，无法订阅通知")
 	}
 
-	if !c.IsConnected() {
-		return fmt.Errorf("MQTT 未连接")
-	}
-
 	// 订阅通知主题
 	// /sys/notify/{source}/mapping - 设备映射变更
 	// /sys/notify/{source}/product - 产品变更
