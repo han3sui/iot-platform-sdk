@@ -143,12 +143,9 @@ func NewSyncClient(config *Config) SyncClient {
 
 // SyncProduct 同步产品（创建或更新）
 func (c *syncClient) SyncProduct(ctx context.Context, product *ProductSyncRequest) (*ProductSyncResponse, error) {
-	product.ID = c.prefixID(product.ID)
-
 	body := map[string]interface{}{
-		"id":     product.ID,
-		"name":   product.Name,
-		"source": c.config.Source,
+		"id":   product.ID,
+		"name": product.Name,
 	}
 	if product.NodeType != "" {
 		body["node_type"] = product.NodeType
@@ -175,14 +172,10 @@ func (c *syncClient) SyncProduct(ctx context.Context, product *ProductSyncReques
 
 // SyncDevice 同步设备（创建或更新）
 func (c *syncClient) SyncDevice(ctx context.Context, device *DeviceSyncRequest) (*DeviceSyncResponse, error) {
-	device.ID = c.prefixID(device.ID)
-	device.ProductID = c.prefixID(device.ProductID)
-
 	body := map[string]interface{}{
 		"id":         device.ID,
 		"name":       device.Name,
 		"product_id": device.ProductID,
-		"source":     c.config.Source,
 	}
 	if device.DeptID != nil {
 		body["dept_id"] = *device.DeptID
@@ -228,8 +221,7 @@ func (c *syncClient) SyncDept(ctx context.Context, dept *DeptSyncRequest) (*Dept
 // SyncDeptBatch 批量同步机构
 func (c *syncClient) SyncDeptBatch(ctx context.Context, depts []*DeptSyncRequest) (*BatchSyncResponse, error) {
 	body := map[string]interface{}{
-		"depts":  depts,
-		"source": c.config.Source,
+		"depts": depts,
 	}
 
 	resp, err := c.doAPIRequest(ctx, "POST", "/api/v1/sdk/dept/sync-batch", body)
@@ -247,9 +239,6 @@ func (c *syncClient) SyncDeptBatch(ctx context.Context, depts []*DeptSyncRequest
 
 // SyncProductModel 同步物模型
 func (c *syncClient) SyncProductModel(ctx context.Context, model *ProductModelSyncRequest) (*ProductModelSyncResponse, error) {
-	// 添加产品ID前缀
-	model.ProductID = c.prefixID(model.ProductID)
-
 	body := map[string]interface{}{
 		"product_id":    model.ProductID,
 		"name":          model.Name,
@@ -259,7 +248,6 @@ func (c *syncClient) SyncProductModel(ctx context.Context, model *ProductModelSy
 		"data_type":     model.DataType,
 		"type_spec":     model.TypeSpec,
 		"remark":        model.Remark,
-		"source":        c.config.Source,
 	}
 
 	resp, err := c.doAPIRequest(ctx, "POST", "/api/v1/sdk/product-model/sync", body)
@@ -277,14 +265,8 @@ func (c *syncClient) SyncProductModel(ctx context.Context, model *ProductModelSy
 
 // SyncProductModelBatch 批量同步物模型
 func (c *syncClient) SyncProductModelBatch(ctx context.Context, models []*ProductModelSyncRequest) (*BatchSyncResponse, error) {
-	// 添加产品ID前缀
-	for _, model := range models {
-		model.ProductID = c.prefixID(model.ProductID)
-	}
-
 	body := map[string]interface{}{
 		"models": models,
-		"source": c.config.Source,
 	}
 
 	resp, err := c.doAPIRequest(ctx, "POST", "/api/v1/sdk/product-model/sync-batch", body)
@@ -302,9 +284,6 @@ func (c *syncClient) SyncProductModelBatch(ctx context.Context, models []*Produc
 
 // SyncDeviceInfo 同步设备扩展信息
 func (c *syncClient) SyncDeviceInfo(ctx context.Context, info *DeviceInfoSyncRequest) error {
-	// 添加设备ID前缀
-	info.DeviceID = c.prefixID(info.DeviceID)
-
 	body := map[string]interface{}{
 		"device_id":                  info.DeviceID,
 		"factory_no":                 info.FactoryNo,
@@ -315,7 +294,6 @@ func (c *syncClient) SyncDeviceInfo(ctx context.Context, info *DeviceInfoSyncReq
 		"installed_capacity":         info.InstalledCapacity,
 		"solar_rated_apparent_power": info.SolarRatedApparentPower,
 		"remark":                     info.Remark,
-		"source":                     c.config.Source,
 	}
 
 	_, err := c.doAPIRequest(ctx, "POST", "/api/v1/sdk/device-info/sync", body)
@@ -324,16 +302,9 @@ func (c *syncClient) SyncDeviceInfo(ctx context.Context, info *DeviceInfoSyncReq
 
 // RebuildSuperTable 重建超级表
 func (c *syncClient) RebuildSuperTable(ctx context.Context, req *RebuildSuperTableRequest) (*RebuildSuperTableResponse, error) {
-	body := map[string]interface{}{
-		"source": c.config.Source,
-	}
+	body := map[string]interface{}{}
 	if len(req.ProductIDs) > 0 {
-		// 添加产品ID前缀
-		prefixedIDs := make([]string, len(req.ProductIDs))
-		for i, id := range req.ProductIDs {
-			prefixedIDs[i] = c.prefixID(id)
-		}
-		body["product_ids"] = prefixedIDs
+		body["product_ids"] = req.ProductIDs
 	}
 
 	resp, err := c.doAPIRequest(ctx, "POST", "/api/v1/sdk/supertable/rebuild", body)
@@ -351,11 +322,7 @@ func (c *syncClient) RebuildSuperTable(ctx context.Context, req *RebuildSuperTab
 
 // RefreshCache 刷新缓存
 func (c *syncClient) RefreshCache(ctx context.Context) (*RefreshCacheResponse, error) {
-	body := map[string]interface{}{
-		"source": c.config.Source,
-	}
-
-	resp, err := c.doAPIRequest(ctx, "POST", "/api/v1/sdk/cache/refresh", body)
+	resp, err := c.doAPIRequest(ctx, "POST", "/api/v1/sdk/cache/refresh", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -372,7 +339,6 @@ func (c *syncClient) RefreshCache(ctx context.Context) (*RefreshCacheResponse, e
 // notifyType: mapping, product, device, sync
 func (c *syncClient) PublishNotification(ctx context.Context, notifyType string, event interface{}) error {
 	body := map[string]interface{}{
-		"source":      c.config.Source,
 		"notify_type": notifyType,
 		"payload":     event,
 	}

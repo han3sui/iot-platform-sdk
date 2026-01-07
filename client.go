@@ -64,8 +64,6 @@ type Config struct {
 	// 应用凭证
 	AccessKey string `json:"access_key"`
 	SecretKey string `json:"secret_key"`
-	// 数据来源标识
-	Source string `json:"source"` // 如: abb
 	// 可选配置
 	ClientID       string        `json:"client_id"`       // MQTT ClientID，默认自动生成
 	ConnectRetry   int           `json:"connect_retry"`   // 连接重试次数，默认 3
@@ -90,7 +88,6 @@ type EventHandler interface {
 
 // MappingChangedEvent 设备映射变更事件
 type MappingChangedEvent struct {
-	Source    string   `json:"source"`
 	Timestamp int64    `json:"timestamp"`
 	Added     []string `json:"added,omitempty"`   // 新增的设备ID
 	Updated   []string `json:"updated,omitempty"` // 更新的设备ID
@@ -99,7 +96,6 @@ type MappingChangedEvent struct {
 
 // ProductChangedEvent 产品变更事件
 type ProductChangedEvent struct {
-	Source    string `json:"source"`
 	Timestamp int64  `json:"timestamp"`
 	ProductID string `json:"product_id"`
 	Action    string `json:"action"` // created, updated, deleted
@@ -107,7 +103,6 @@ type ProductChangedEvent struct {
 
 // DeviceChangedEvent 设备变更事件
 type DeviceChangedEvent struct {
-	Source    string `json:"source"`
 	Timestamp int64  `json:"timestamp"`
 	DeviceID  string `json:"device_id"`
 	ProductID string `json:"product_id"`
@@ -116,7 +111,6 @@ type DeviceChangedEvent struct {
 
 // SyncCompletedEvent 同步完成事件
 type SyncCompletedEvent struct {
-	Source       string `json:"source"`
 	Timestamp    int64  `json:"timestamp"`
 	ProductCount int    `json:"product_count"`
 	DeviceCount  int    `json:"device_count"`
@@ -192,7 +186,7 @@ type client struct {
 // NewClient 创建 SDK 客户端
 func NewClient(config *Config) Client {
 	if config.ClientID == "" {
-		config.ClientID = fmt.Sprintf("iot-sdk-%s-%d", config.Source, time.Now().UnixNano())
+		config.ClientID = fmt.Sprintf("iot-sdk-%d", time.Now().UnixNano())
 	}
 	if config.ConnectRetry == 0 {
 		config.ConnectRetry = 3
@@ -319,14 +313,10 @@ func (c *client) PushDeviceDataBatch(ctx context.Context, dataList []DeviceDataI
 
 // SyncDevice 同步设备
 func (c *client) SyncDevice(ctx context.Context, device *DeviceSyncRequest) (*DeviceSyncResponse, error) {
-	device.ID = c.prefixID(device.ID)
-	device.ProductID = c.prefixID(device.ProductID)
-
 	body := map[string]interface{}{
 		"id":         device.ID,
 		"name":       device.Name,
 		"product_id": device.ProductID,
-		"source":     c.config.Source,
 	}
 	if device.DeptID != nil {
 		body["dept_id"] = *device.DeptID
@@ -356,12 +346,9 @@ func (c *client) SyncDevice(ctx context.Context, device *DeviceSyncRequest) (*De
 
 // SyncProduct 同步产品
 func (c *client) SyncProduct(ctx context.Context, product *ProductSyncRequest) (*ProductSyncResponse, error) {
-	product.ID = c.prefixID(product.ID)
-
 	body := map[string]interface{}{
-		"id":     product.ID,
-		"name":   product.Name,
-		"source": c.config.Source,
+		"id":   product.ID,
+		"name": product.Name,
 	}
 	if product.NodeType != "" {
 		body["node_type"] = product.NodeType
@@ -388,13 +375,7 @@ func (c *client) SyncProduct(ctx context.Context, product *ProductSyncRequest) (
 
 // GetDeviceMapping 获取设备映射
 func (c *client) GetDeviceMapping(ctx context.Context, deviceIDs []string) (map[string]string, error) {
-	// 添加前缀
-	prefixedIDs := make([]string, len(deviceIDs))
-	for i, id := range deviceIDs {
-		prefixedIDs[i] = c.prefixID(id)
-	}
-
-	url := fmt.Sprintf("/api/v1/sdk/device/mapping?device_ids=%s", strings.Join(prefixedIDs, ","))
+	url := fmt.Sprintf("/api/v1/sdk/device/mapping?device_ids=%s", strings.Join(deviceIDs, ","))
 	resp, err := c.doAPIRequest(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, err
@@ -412,8 +393,7 @@ func (c *client) GetDeviceMapping(ctx context.Context, deviceIDs []string) (map[
 
 // GetAllDeviceMapping 获取全量设备映射
 func (c *client) GetAllDeviceMapping(ctx context.Context) (map[string]string, error) {
-	url := fmt.Sprintf("/api/v1/sdk/device/mapping/all?source=%s", c.config.Source)
-	resp, err := c.doAPIRequest(ctx, "GET", url, nil)
+	resp, err := c.doAPIRequest(ctx, "GET", "/api/v1/sdk/device/mapping/all", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -512,15 +492,6 @@ func (c *client) buildHummingbirdMessage(item DeviceDataItem) map[string]interfa
 	}
 }
 
-// prefixID 添加来源前缀
-func (c *client) prefixID(id string) string {
-	prefix := c.config.Source + "_"
-	if strings.HasPrefix(id, prefix) {
-		return id
-	}
-	return prefix + id
-}
-
 // hmacSha256 生成 HMAC-SHA256 签名
 func (c *client) hmacSha256(data, key string) string {
 	h := hmac.New(sha256.New, []byte(key))
@@ -542,20 +513,16 @@ func (c *client) SubscribeNotifications(ctx context.Context) error {
 
 // subscribeNotifications 订阅平台通知（内部实现）
 func (c *client) subscribeNotifications(ctx context.Context) error {
-	if c.config.Source == "" {
-		return fmt.Errorf("未配置 Source，无法订阅通知")
-	}
-
-	// 订阅通知主题
-	// /sys/notify/{source}/mapping - 设备映射变更
-	// /sys/notify/{source}/product - 产品变更
-	// /sys/notify/{source}/device  - 设备变更
-	// /sys/notify/{source}/sync    - 同步完成
+	// 订阅通知主题（使用通配符订阅所有通知）
+	// /sys/notify/+/mapping - 设备映射变更
+	// /sys/notify/+/product - 产品变更
+	// /sys/notify/+/device  - 设备变更
+	// /sys/notify/+/sync    - 同步完成
 	topics := map[string]byte{
-		fmt.Sprintf("/sys/notify/%s/mapping", c.config.Source): 1,
-		fmt.Sprintf("/sys/notify/%s/product", c.config.Source): 1,
-		fmt.Sprintf("/sys/notify/%s/device", c.config.Source):  1,
-		fmt.Sprintf("/sys/notify/%s/sync", c.config.Source):    1,
+		"/sys/notify/+/mapping": 1,
+		"/sys/notify/+/product": 1,
+		"/sys/notify/+/device":  1,
+		"/sys/notify/+/sync":    1,
 	}
 
 	token := c.mqttClient.SubscribeMultiple(topics, c.handleNotification)
@@ -656,16 +623,14 @@ func (c *client) handleNotification(client mqtt.Client, msg mqtt.Message) {
 }
 
 // PublishNotification 发布通知（供同步服务使用）
+// notifyType: mapping, product, device, sync
 func (c *client) PublishNotification(ctx context.Context, notifyType string, event interface{}) error {
 	if !c.IsConnected() {
 		return fmt.Errorf("MQTT 未连接")
 	}
 
-	if c.config.Source == "" {
-		return fmt.Errorf("未配置 Source")
-	}
-
-	topic := fmt.Sprintf("/sys/notify/%s/%s", c.config.Source, notifyType)
+	// 使用通用通知主题
+	topic := fmt.Sprintf("/sys/notify/all/%s", notifyType)
 
 	payload, err := json.Marshal(event)
 	if err != nil {
