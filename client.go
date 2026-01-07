@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -392,22 +393,10 @@ func (c *client) doAPIRequest(ctx context.Context, method, path string, body int
 	}
 	defer resp.Body.Close()
 
-	var respBody []byte
-	respBody = make([]byte, resp.ContentLength)
-	if resp.ContentLength > 0 {
-		_, err = resp.Body.Read(respBody)
-	} else {
-		// 读取全部响应
-		buf := make([]byte, 4096)
-		for {
-			n, readErr := resp.Body.Read(buf)
-			if n > 0 {
-				respBody = append(respBody, buf[:n]...)
-			}
-			if readErr != nil {
-				break
-			}
-		}
+	// 使用 io.ReadAll 安全读取响应体，避免 ContentLength 为 -1 时 panic
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("读取响应失败: %v", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -418,26 +407,20 @@ func (c *client) doAPIRequest(ctx context.Context, method, path string, body int
 }
 
 // buildHummingbirdMessage 构建 Hummingbird 消息格式
+// 服务端期望格式: {"id": "xxx", "time": 1234567890, "data": {"key1": value1, "key2": value2}, "sys": {"ack": false}}
 func (c *client) buildHummingbirdMessage(item DeviceDataItem) map[string]interface{} {
 	ts := item.Timestamp
 	if ts == 0 {
 		ts = time.Now().UnixMilli()
 	}
 
-	// 构建 params
-	params := make(map[string]interface{})
-	for key, value := range item.Data {
-		params[key] = map[string]interface{}{
-			"value": value,
-			"time":  ts,
-		}
-	}
-
 	return map[string]interface{}{
-		"id":      fmt.Sprintf("%d", ts),
-		"version": "1.0",
-		"method":  "thing.property.post",
-		"params":  params,
+		"id":   fmt.Sprintf("%s_%d", item.DeviceID, ts),
+		"time": ts,
+		"data": item.Data, // 直接使用 data 字段，key: value 格式
+		"sys": map[string]interface{}{
+			"ack": false,
+		},
 	}
 }
 
