@@ -322,7 +322,7 @@ func (c *syncClient) RebuildSuperTable(ctx context.Context, req *RebuildSuperTab
 
 // RefreshCache 刷新缓存
 func (c *syncClient) RefreshCache(ctx context.Context) (*RefreshCacheResponse, error) {
-	resp, err := c.doAPIRequest(ctx, "POST", "/api/v1/sdk/cache/refresh", nil)
+	resp, err := c.doAPIRequest(ctx, "POST", "/api/v1/sdk/cache/refresh", map[string]interface{}{})
 	if err != nil {
 		return nil, err
 	}
