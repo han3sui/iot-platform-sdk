@@ -27,10 +27,12 @@ type Client interface {
 	// 检查是否已连接
 	IsConnected() bool
 
-	// 推送设备数据
+	// 推送设备数据（同步，QoS 1）
 	PushDeviceData(ctx context.Context, productID, deviceID string, data map[string]interface{}) error
-	// 批量推送设备数据
+	// 批量推送设备数据（同步，QoS 1）
 	PushDeviceDataBatch(ctx context.Context, dataList []DeviceDataItem) error
+	// 异步批量推送设备数据（QoS 0，不等待确认，高性能）
+	PushDeviceDataBatchAsync(ctx context.Context, dataList []DeviceDataItem) error
 
 	// 同步设备（创建或更新）
 	SyncDevice(ctx context.Context, device *DeviceSyncRequest) (*DeviceSyncResponse, error)
@@ -281,10 +283,26 @@ func (c *client) PushDeviceData(ctx context.Context, productID, deviceID string,
 	})
 }
 
-// PushDeviceDataBatch 批量推送设备数据
+// PushDeviceDataBatch 批量推送设备数据（同步，QoS 1，等待确认）
 func (c *client) PushDeviceDataBatch(ctx context.Context, dataList []DeviceDataItem) error {
+	return c.pushDeviceDataBatchInternal(ctx, dataList, false)
+}
+
+// PushDeviceDataBatchAsync 异步批量推送设备数据（QoS 0，不等待确认，高性能）
+func (c *client) PushDeviceDataBatchAsync(ctx context.Context, dataList []DeviceDataItem) error {
+	return c.pushDeviceDataBatchInternal(ctx, dataList, true)
+}
+
+// pushDeviceDataBatchInternal 内部实现
+func (c *client) pushDeviceDataBatchInternal(ctx context.Context, dataList []DeviceDataItem, async bool) error {
 	if !c.IsConnected() {
 		return fmt.Errorf("MQTT 未连接")
+	}
+
+	// 根据参数选择 QoS 级别
+	qos := byte(1) // QoS 1（同步，需要确认）
+	if async {
+		qos = 0 // QoS 0（异步，不需要确认）
 	}
 
 	for _, item := range dataList {
@@ -299,12 +317,16 @@ func (c *client) PushDeviceDataBatch(ctx context.Context, dataList []DeviceDataI
 			return fmt.Errorf("序列化消息失败: %v", err)
 		}
 
-		token := c.mqttClient.Publish(topic, 1, false, payload)
-		if !token.WaitTimeout(5 * time.Second) {
-			return fmt.Errorf("发布消息超时: %s", topic)
-		}
-		if token.Error() != nil {
-			return fmt.Errorf("发布消息失败: %v", token.Error())
+		token := c.mqttClient.Publish(topic, qos, false, payload)
+
+		// 同步模式等待确认
+		if !async {
+			if !token.WaitTimeout(5 * time.Second) {
+				return fmt.Errorf("发布消息超时: %s", topic)
+			}
+			if token.Error() != nil {
+				return fmt.Errorf("发布消息失败: %v", token.Error())
+			}
 		}
 	}
 
