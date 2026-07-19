@@ -81,19 +81,6 @@ type RefreshCacheResponse struct {
 	Message string `json:"message"`
 }
 
-// DeviceInfoSyncRequest 设备扩展信息同步请求
-type DeviceInfoSyncRequest struct {
-	DeviceID                string `json:"device_id"`                            // 设备ID
-	FactoryNo               string `json:"factory_no,omitempty"`                 // 出厂编号
-	MachineModel            string `json:"machine_model,omitempty"`              // 设备型号
-	Manufacturer            string `json:"manufacturer,omitempty"`               // 制造商
-	ProviderComment         string `json:"provider_comment,omitempty"`           // 运行模式
-	MachineStation          string `json:"machine_station,omitempty"`            // 所属站点
-	InstalledCapacity       string `json:"installed_capacity,omitempty"`         // 光伏装机容量
-	SolarRatedApparentPower string `json:"solar_rated_apparent_power,omitempty"` // 光伏额定容量
-	Remark                  string `json:"remark,omitempty"`                     // 备注
-}
-
 // =============================================================================
 // SyncClient 扩展接口 - 用于元数据同步
 // =============================================================================
@@ -116,9 +103,6 @@ type SyncClient interface {
 	SyncProductModel(ctx context.Context, model *ProductModelSyncRequest) (*ProductModelSyncResponse, error)
 	// 批量同步物模型
 	SyncProductModelBatch(ctx context.Context, models []*ProductModelSyncRequest) (*BatchSyncResponse, error)
-
-	// 同步设备扩展信息
-	SyncDeviceInfo(ctx context.Context, info *DeviceInfoSyncRequest) error
 
 	// 重建超级表
 	RebuildSuperTable(ctx context.Context, req *RebuildSuperTableRequest) (*RebuildSuperTableResponse, error)
@@ -280,24 +264,6 @@ func (c *syncClient) SyncProductModelBatch(ctx context.Context, models []*Produc
 	}
 
 	return &result, nil
-}
-
-// SyncDeviceInfo 同步设备扩展信息
-func (c *syncClient) SyncDeviceInfo(ctx context.Context, info *DeviceInfoSyncRequest) error {
-	body := map[string]interface{}{
-		"device_id":                  info.DeviceID,
-		"factory_no":                 info.FactoryNo,
-		"machine_model":              info.MachineModel,
-		"manufacturer":               info.Manufacturer,
-		"provider_comment":           info.ProviderComment,
-		"machine_station":            info.MachineStation,
-		"installed_capacity":         info.InstalledCapacity,
-		"solar_rated_apparent_power": info.SolarRatedApparentPower,
-		"remark":                     info.Remark,
-	}
-
-	_, err := c.doAPIRequest(ctx, "POST", "/api/v1/sdk/device-info/sync", body)
-	return err
 }
 
 // RebuildSuperTable 重建超级表
