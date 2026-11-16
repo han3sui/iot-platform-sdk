@@ -39,6 +39,7 @@ type ProductModelSyncRequest struct {
 	ProductID    string                 `json:"product_id"`              // 产品ID
 	Name         string                 `json:"name"`                    // 测点名称
 	Code         string                 `json:"code"`                    // 测点标识
+	PointKind    string                 `json:"point_kind,omitempty"`     // 测点类型: YC/YX/YK/YT
 	AccessMode   string                 `json:"access_mode,omitempty"`   // 访问模式: r-只读, rw-读写
 	FunctionType string                 `json:"function_type,omitempty"` // 功能类型: property, event, service
 	DataType     string                 `json:"data_type"`               // 数据类型: int, float, double, bool, text, enum
@@ -227,6 +228,7 @@ func (c *syncClient) SyncProductModel(ctx context.Context, model *ProductModelSy
 		"product_id":    model.ProductID,
 		"name":          model.Name,
 		"code":          model.Code,
+		"point_kind":    model.PointKind,
 		"access_mode":   model.AccessMode,
 		"function_type": model.FunctionType,
 		"data_type":     model.DataType,
