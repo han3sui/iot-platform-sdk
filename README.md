@@ -5,7 +5,7 @@ IoT 平台适配器开发 SDK，用于第三方平台数据同步。
 ## 安装
 
 ```bash
-go get github.com/lshe-iot/iot-platform-sdk
+go get github.com/han3sui/iot-platform-sdk
 ```
 
 ## 快速开始
@@ -17,7 +17,7 @@ import (
     "context"
     "log"
     
-    iotsdk "github.com/lshe-iot/iot-platform-sdk"
+    iotsdk "github.com/han3sui/iot-platform-sdk"
 )
 
 func main() {

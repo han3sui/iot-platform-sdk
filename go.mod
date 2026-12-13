@@ -1,4 +1,4 @@
-module github.com/lshe-iot/iot-platform-sdk
+module github.com/han3sui/iot-platform-sdk
 
 go 1.24.3
 
